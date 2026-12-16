@@ -1,0 +1,10 @@
+{
+  "name": "限行智停 · Limit-Free Nav",
+  "short_name": "限行智停",
+  "description": "成都限行日边界合规停车 + 灵活临停 + CarPlay 一键接力导航",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
+  "orientation": "portrait"
+}
