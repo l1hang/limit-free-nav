@@ -29,12 +29,13 @@ import {
   convertGpsToGcj02,
   evaluateSingleSpot,
   locateByAmapIp,
+  planDirectAvoidLimitRoute,
   planLimitFreeOptions,
   reverseGeocodePoint,
   searchChengduPlaces,
 } from './engine/amapService';
 import { openAmapDriveNavigation } from './engine/carplayLinks';
-import { isInsideLimitZone } from './engine/geoSafety';
+import { extractSafeWaypointsForCarPlay, isInsideLimitZone } from './engine/geoSafety';
 import { evaluateChengduLimitStatus } from './engine/limitRules';
 import type {
   LatLng,
@@ -122,6 +123,7 @@ export default function App() {
   // 规划结果与视图状态
   const [candidates, setCandidates] = useState<ParkingCandidate[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [directRoutePolyline, setDirectRoutePolyline] = useState<LatLng[]>([]);
   const [planning, setPlanning] = useState(false);
   const [planMessage, setPlanMessage] = useState<string | null>(null);
   const [executionMode, setExecutionMode] = useState(false);
@@ -217,12 +219,30 @@ export default function App() {
       setPlanning(true);
       setPlanMessage(null);
       setExecutionMode(false);
+      setDirectRoutePolyline([]);
       try {
         const destInside = isInsideLimitZone(dest.location);
         if (!destInside) {
           setCandidates([]);
           setSelectedId(null);
-          setPlanMessage('🎉 该目的地本身就在四环限行区外，无需换乘，可直接导航前往！');
+          if (limitStatus.isActiveNow) {
+            // 目的地也在四环外，但若两地在对角线仍可能穿城：必须强制走绕城避限算路并校验 0 穿区！
+            const direct = await planDirectAvoidLimitRoute(origin.location, dest.location);
+            if (direct.ok && direct.polyline.length >= 2) {
+              setDirectRoutePolyline(direct.polyline);
+              setPlanMessage(
+                direct.originInsideLimitZone
+                  ? `⚠️ 该目的地在四环外，但你当前起点位于四环限行区内。已规划参考路线（约 ${direct.durationMin} 分 / ${direct.distanceKm} km），建议待非限行时段驶出。`
+                  : `🛡️ 目的地在四环外，已为你规划【0 穿区】绕城避限直达路线（约 ${direct.durationMin} 分 · ${direct.distanceKm} km），点击下方按钮将自动附带四环外绕行途经点唤起高德导航。`,
+              );
+            } else {
+              setPlanMessage(
+                '⚠️ 目的地在四环外，但当前网络未能获取已验证 0 穿区的绕城轨迹，请稍后重试或在高德内手动确认开启“避开限行”。',
+              );
+            }
+          } else {
+            setPlanMessage('🎉 该目的地本身就在四环限行区外，且当前非限行状态，可直接导航前往！');
+          }
           return;
         }
         if (!limitStatus.isActiveNow) {
@@ -242,7 +262,9 @@ export default function App() {
         setCandidates(list);
         setSelectedId(list[0]?.id ?? null);
         if (list.length === 0) {
-          setPlanMessage('未自动匹配到合适停靠点，你可以点右侧「📍自由选点」直接在四环外点选熟悉位置。');
+          setPlanMessage(
+            '🛡️ 未匹配到满足“0 穿区 + 非高架”条件的自动停靠点（穿区路线均已自动拦截），你可以稍后重试或点右侧「📍自由选点」在四环外选点。',
+          );
         }
       } catch (err) {
         setPlanMessage(err instanceof Error ? err.message : '路线规划失败，请稍后重试');
@@ -399,6 +421,7 @@ export default function App() {
         destination={destination}
         candidates={candidates}
         selectedId={selectedId}
+        directRoutePolyline={directRoutePolyline}
         pickMode={pickMode}
         onSelectCandidate={(id) => setSelectedId(id)}
         onMapPickLocation={handleMapPickLocation}
@@ -574,6 +597,7 @@ export default function App() {
                       setSearchQuery('');
                       setDestination(null);
                       setCandidates([]);
+                      setDirectRoutePolyline([]);
                       setPlanMessage(null);
                     }}
                     className="p-0.5 rounded-full opacity-60 hover:opacity-100"
@@ -736,11 +760,19 @@ export default function App() {
                   <p>{planMessage}</p>
                   {destination && (
                     <button
-                      onClick={() => openAmapDriveNavigation(destination.location, destination.name)}
+                      onClick={() =>
+                        openAmapDriveNavigation(
+                          destination.location,
+                          destination.name,
+                          extractSafeWaypointsForCarPlay(directRoutePolyline),
+                        )
+                      }
                       className="mt-2.5 w-full py-2.5 rounded-xl bg-blue-600 text-white font-bold flex items-center justify-center gap-1.5"
                     >
                       <Navigation className="w-3.5 h-3.5" />
-                      直接高德导航前往 {destination.name} (CarPlay)
+                      {directRoutePolyline.length >= 2
+                        ? `高德避限绕城导航前往 ${destination.name} (CarPlay)`
+                        : `直接高德导航前往 ${destination.name} (CarPlay)`}
                     </button>
                   )}
                 </div>

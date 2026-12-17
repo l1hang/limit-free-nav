@@ -7,17 +7,38 @@ function isIOSDevice(): boolean {
 
 /**
  * 唤起高德地图驾车导航（iPhone 连接 CarPlay 时自动投屏车机大屏）
+ * 支持自动注入 1~2 个成都四环外安全绕城途经点，防止模拟限行或未开启避限时高德 App 直接穿城
  */
-export function openAmapDriveNavigation(target: LatLng, name: string): void {
+export function openAmapDriveNavigation(
+  target: LatLng,
+  name: string,
+  waypoints: LatLng[] = [],
+): void {
   const [lng, lat] = target;
   const encodedName = encodeURIComponent(name);
+
+  // 高德网页 URI 支持 via=lng,lat,名称|lng,lat,名称
+  const viaWebParam =
+    waypoints.length > 0
+      ? `&via=${waypoints
+          .slice(0, 2)
+          .map(([wlng, wlat], idx) => `${wlng.toFixed(6)},${wlat.toFixed(6)},${encodeURIComponent(`绕城避限点${idx + 1}`)}`)
+          .join('|')}`
+      : '';
+
+  // 高德 iOS/Android URL Scheme：存在途经点时附加 vian/vialat/vialon（高德标准单途经点参数）
+  const firstVia = waypoints[0];
+  const viaAppParam = firstVia
+    ? `&vian=1&vialat=${firstVia[1].toFixed(6)}&vialon=${firstVia[0].toFixed(6)}&vianame=${encodeURIComponent('四环外避限绕行点')}`
+    : '';
+
   if (isIOSDevice()) {
-    window.location.href = `iosamap://path?sourceApplication=limitfreenav&dlat=${lat}&dlon=${lng}&dname=${encodedName}&dev=0&t=0`;
+    window.location.href = `iosamap://path?sourceApplication=limitfreenav&dlat=${lat}&dlon=${lng}&dname=${encodedName}${viaAppParam}&dev=0&t=0`;
     return;
   }
   // Android 或桌面端降级打开高德网页导航
-  const androidScheme = `amapuri://route/plan/?sourceApplication=limitfreenav&dlat=${lat}&dlon=${lng}&dname=${encodedName}&dev=0&t=0`;
-  const webFallback = `https://uri.amap.com/navigation?to=${lng},${lat},${encodedName}&mode=car&policy=1&src=limitfreenav&callnative=1`;
+  const androidScheme = `amapuri://route/plan/?sourceApplication=limitfreenav&dlat=${lat}&dlon=${lng}&dname=${encodedName}${viaAppParam}&dev=0&t=0`;
+  const webFallback = `https://uri.amap.com/navigation?to=${lng},${lat},${encodedName}${viaWebParam}&mode=car&policy=1&src=limitfreenav&callnative=1`;
   if (/Android/i.test(navigator.userAgent)) {
     window.location.href = androidScheme;
     setTimeout(() => {

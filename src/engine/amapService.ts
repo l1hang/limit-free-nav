@@ -10,6 +10,8 @@ import type {
 import {
   auditSpotSafety,
   computeBoundarySearchAnchors,
+  computeRingBypassWaypoints,
+  doesRouteCrossLimitZone,
   getDistanceToBoundaryMeters,
   isElevatedOrDangerousSpot,
   isInsideLimitZone,
@@ -55,13 +57,59 @@ function estimateChengduTaxiCost(distanceKm: number, durationMin: number): numbe
   return Math.max(10, Math.round(base + distFee + timeFee));
 }
 
+// 全局轻量串行节流队列：严格控制高德免费 Web 服务 Key 在 <= 3 QPS，防止并发触发限流与边缘代理掉包
+let amapQueueTail: Promise<void> = Promise.resolve();
+let lastAmapRequestAt = 0;
+const MIN_REQUEST_INTERVAL_MS = 260;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function fetchAmapApi(path: string, params: Record<string, string>): Promise<any> {
   const query = new URLSearchParams(params).toString();
-  const res = await fetch(`/api/amap${path}?${query}`);
-  if (!res.ok) {
-    throw new Error(`高德接口请求异常 (${res.status})`);
-  }
-  return res.json();
+  const url = `/api/amap${path}?${query}`;
+
+  const runWithRetry = async (): Promise<any> => {
+    const maxAttempts = 3;
+    let lastError: Error | null = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const waitMs = Math.max(0, MIN_REQUEST_INTERVAL_MS - (Date.now() - lastAmapRequestAt));
+      if (waitMs > 0) await sleep(waitMs);
+      lastAmapRequestAt = Date.now();
+
+      try {
+        const res = await fetch(url);
+        if (!res.ok) {
+          throw new Error(`高德接口请求异常 (${res.status})`);
+        }
+        const json = await res.json();
+        // 针对高德免费 Key QPS 超限错误自动退避重试
+        if (
+          json?.status === '0' &&
+          (json?.infocode === '10021' || String(json?.info || '').includes('CUQPS'))
+        ) {
+          throw new Error(`高德 QPS 限流 (${json.info})`);
+        }
+        return json;
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error('高德接口网络异常');
+        if (attempt < maxAttempts) {
+          await sleep(420 * attempt);
+        }
+      }
+    }
+    throw lastError || new Error('高德接口请求失败');
+  };
+
+  // 将请求串行排队，杜绝并发打爆 3 QPS 上限
+  const task = amapQueueTail.then(runWithRetry, runWithRetry);
+  amapQueueTail = task.then(
+    () => undefined,
+    () => undefined,
+  );
+  return task;
 }
 
 /**
@@ -167,13 +215,15 @@ export async function reverseGeocodePoint(location: LatLng): Promise<{ name: str
 }
 
 /**
- * 调用高德驾车路径规划（支持避让成都四环限行区）
+ * 调用高德驾车路径规划（支持避让成都四环限行区 + 自动绕城途经点兜底）
+ * 严禁在避限模式下失败后静默画两点直线横穿限行区！
  */
-async function planDrivingSegment(
+async function requestDrivingPath(
   origin: LatLng,
   destination: LatLng,
   avoidLimitZone: boolean,
-): Promise<{ durationMin: number; distanceKm: number; polyline: LatLng[] }> {
+  waypoints: LatLng[] = [],
+): Promise<{ ok: boolean; durationMin: number; distanceKm: number; polyline: LatLng[] }> {
   const params: Record<string, string> = {
     origin: formatLoc(origin),
     destination: formatLoc(destination),
@@ -183,6 +233,9 @@ async function planDrivingSegment(
   if (avoidLimitZone) {
     params.avoidpolygons = AVOID_POLYGON_PARAM;
   }
+  if (waypoints.length > 0) {
+    params.waypoints = waypoints.map((pt) => formatLoc(pt)).join(';');
+  }
 
   try {
     const data = await fetchAmapApi('/v3/direction/driving', params);
@@ -190,22 +243,89 @@ async function planDrivingSegment(
     if (data.status === '1' && path) {
       const steps = Array.isArray(path.steps) ? path.steps : [];
       const fullPolylineStr = steps.map((s: any) => s.polyline).filter(Boolean).join(';');
-      return {
-        durationMin: Math.max(3, Math.round(Number(path.duration || 0) / 60)),
-        distanceKm: Number((Number(path.distance || 0) / 1000).toFixed(1)),
-        polyline: parsePolyline(fullPolylineStr),
-      };
+      const polyline = parsePolyline(fullPolylineStr);
+      if (polyline.length >= 2) {
+        return {
+          ok: true,
+          durationMin: Math.max(3, Math.round(Number(path.duration || 0) / 60)),
+          distanceKm: Number((Number(path.distance || 0) / 1000).toFixed(1)),
+          polyline,
+        };
+      }
     }
   } catch {
-    // 降级使用直线距离估算
+    // 交由上层判定，绝不静默画穿区直线
   }
 
-  const straightKm = turf.distance(turf.point(origin), turf.point(destination), { units: 'kilometers' });
-  const estKm = Number((straightKm * 1.32).toFixed(1));
+  return { ok: false, durationMin: 0, distanceKm: 0, polyline: [] };
+}
+
+async function planDrivingSegment(
+  origin: LatLng,
+  destination: LatLng,
+  avoidLimitZone: boolean,
+): Promise<{ ok: boolean; durationMin: number; distanceKm: number; polyline: LatLng[] }> {
+  const first = await requestDrivingPath(origin, destination, avoidLimitZone);
+
+  // 非避限段（例如停靠点 -> 目的地的打车估算）：失败时允许按距离估算，但 polyline 仍标记实况
+  if (!avoidLimitZone) {
+    if (first.ok) return first;
+    const straightKm = turf.distance(turf.point(origin), turf.point(destination), { units: 'kilometers' });
+    const estKm = Number((straightKm * 1.32).toFixed(1));
+    return {
+      ok: false,
+      durationMin: Math.max(5, Math.round((estKm / 30) * 60)),
+      distanceKm: estKm,
+      polyline: [origin, destination],
+    };
+  }
+
+  const originInside = isInsideLimitZone(origin);
+  // 避限模式：若首次成功且 0 穿区（或起点本就在区内），直接返回
+  if (first.ok && (!doesRouteCrossLimitZone(first.polyline) || originInside)) {
+    return first;
+  }
+
+  // 若首次算路穿区或失败，自动计算四环外侧绕城中继途经点强制重算一次！
+  if (!originInside) {
+    const bypassWaypoints = computeRingBypassWaypoints(origin, destination);
+    if (bypassWaypoints.length > 0) {
+      const second = await requestDrivingPath(origin, destination, true, bypassWaypoints);
+      if (second.ok && !doesRouteCrossLimitZone(second.polyline)) {
+        return second;
+      }
+    }
+  }
+
+  // 仍无法保证 0 穿区：如实返回（若失败则 polyline 为空，交由 auditSpotSafety 拦截，绝不捏造穿区直线）
+  return first;
+}
+
+/**
+ * 专门用于“起点在四环外、目的地也在四环外”的场景：
+ * 在限行/模拟限行开启时，校验并规划一条 0 穿区的绕城直达驾车路线，防止两地在对角线时直接穿城！
+ */
+export async function planDirectAvoidLimitRoute(
+  origin: LatLng,
+  destination: LatLng,
+): Promise<{
+  ok: boolean;
+  durationMin: number;
+  distanceKm: number;
+  polyline: LatLng[];
+  crossesLimitZone: boolean;
+  originInsideLimitZone: boolean;
+}> {
+  const originInside = isInsideLimitZone(origin);
+  const res = await planDrivingSegment(origin, destination, true);
+  const crosses = res.polyline.length >= 2 ? doesRouteCrossLimitZone(res.polyline) : true;
   return {
-    durationMin: Math.max(5, Math.round((estKm / 30) * 60)),
-    distanceKm: estKm,
-    polyline: [origin, destination],
+    ok: res.ok && (!crosses || originInside),
+    durationMin: res.durationMin,
+    distanceKm: res.distanceKm,
+    polyline: res.polyline,
+    crossesLimitZone: crosses,
+    originInsideLimitZone: originInside,
   };
 }
 
@@ -411,9 +531,9 @@ async function recallBoundaryCandidates(
   const flexes = all.filter((i) => i.kind === 'flexible_curb');
 
   if (preference === 'flexible') {
-    return [...flexes.slice(0, 3), ...formals.slice(0, 3)];
+    return [...flexes.slice(0, 2), ...formals.slice(0, 2)];
   }
-  return [...formals.slice(0, 4), ...flexes.slice(0, 2)];
+  return [...formals.slice(0, 3), ...flexes.slice(0, 1)];
 }
 
 /**
@@ -440,12 +560,14 @@ export async function evaluateSingleSpot(params: {
   // 第二段（地铁/公交）：停靠点 -> 最终目的地
   const metro = await planMetroSegment(params.location, params.destination);
 
+  const originInsideLimitZone = isInsideLimitZone(params.origin);
   const safety = auditSpotSafety({
     name: params.name,
     address: params.address,
     location: params.location,
     kind: params.kind,
     routePolyline: drive.polyline,
+    originInsideLimitZone,
   });
 
   const useMetro =
@@ -511,21 +633,16 @@ export async function planLimitFreeOptions(params: {
   );
 
   const evaluated: ParkingCandidate[] = [];
-  // 每次并发 2 个，避免超过高德免费 Key QPS
-  for (let i = 0; i < recalled.length; i += 2) {
-    const batch = recalled.slice(i, i + 2);
-    const batchRes = await Promise.all(
-      batch.map((item) =>
-        evaluateSingleSpot({
-          ...item,
-          origin: params.origin,
-          destination: params.destination,
-          preference: params.preference,
-          avoidLimitZone: params.avoidLimitZone,
-        }),
-      ),
-    );
-    evaluated.push(...batchRes);
+  // 严格串行逐个精细算路，配合全局 260ms 节流队列，彻底避免高德 3 QPS 免费 Key 限流与 EdgeOne 丢包
+  for (const item of recalled) {
+    const res = await evaluateSingleSpot({
+      ...item,
+      origin: params.origin,
+      destination: params.destination,
+      preference: params.preference,
+      avoidLimitZone: params.avoidLimitZone,
+    });
+    evaluated.push(res);
   }
 
   // 过滤掉明确高危点（区内或高架），按偏好排序

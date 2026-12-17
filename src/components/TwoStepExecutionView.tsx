@@ -16,6 +16,7 @@ import {
   openAmapHandoff,
   openAppleMapsDriveNavigation,
 } from '../engine/carplayLinks';
+import { extractSafeWaypointsForCarPlay } from '../engine/geoSafety';
 import type { ParkingCandidate, PlacePoint, SavedParkingMemo } from '../types/nav';
 
 interface TwoStepExecutionViewProps {
@@ -161,7 +162,13 @@ export function TwoStepExecutionView({
 
         <div className="grid grid-cols-2 gap-2">
           <button
-            onClick={() => openAmapDriveNavigation(candidate.location, candidate.name)}
+            onClick={() =>
+              openAmapDriveNavigation(
+                candidate.location,
+                candidate.name,
+                extractSafeWaypointsForCarPlay(candidate.drivePolyline),
+              )
+            }
             className="flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-md shadow-blue-600/25 active:scale-98"
           >
             <Navigation className="w-3.5 h-3.5" />

@@ -17,6 +17,7 @@ interface AmapCanvasProps {
   destination: PlacePoint | null;
   candidates: ParkingCandidate[];
   selectedId: string | null;
+  directRoutePolyline?: LatLng[];
   pickMode: boolean;
   onSelectCandidate: (id: string) => void;
   onMapPickLocation: (loc: LatLng) => void;
@@ -59,6 +60,7 @@ export function AmapCanvas({
   destination,
   candidates,
   selectedId,
+  directRoutePolyline = [],
   pickMode,
   onSelectCandidate,
   onMapPickLocation,
@@ -174,6 +176,20 @@ export function AmapCanvas({
 
     const selectedCandidate = candidates.find((c) => c.id === selectedId) || candidates[0] || null;
 
+    // 若目的地也在四环外，绘制 0 穿区的绕城直达驾车路线
+    if (!selectedCandidate && directRoutePolyline.length >= 2) {
+      const directLine = new AMap.Polyline({
+        path: directRoutePolyline,
+        strokeColor: theme === 'dark' ? '#38bdf8' : '#2563eb',
+        strokeWeight: 6,
+        strokeOpacity: 0.95,
+        lineJoin: 'round',
+        lineCap: 'round',
+        zIndex: 50,
+      });
+      newOverlays.push(directLine);
+    }
+
     // 绘制选中方案的两段路线
     if (selectedCandidate) {
       if (selectedCandidate.drivePolyline.length >= 2) {
@@ -248,7 +264,7 @@ export function AmapCanvas({
     } else if (origin) {
       map.setCenter(origin.location);
     }
-  }, [mapReady, origin, destination, candidates, selectedId, theme, onSelectCandidate]);
+  }, [mapReady, origin, destination, candidates, selectedId, directRoutePolyline, theme, onSelectCandidate]);
 
   if (loadError) {
     return (
