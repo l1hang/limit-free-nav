@@ -279,7 +279,7 @@ export function AmapCanvas({
     <div className="relative w-full h-full">
       <div ref={containerRef} className="w-full h-full" />
       {pickMode && (
-        <div className="pointer-events-none absolute top-20 left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-full bg-violet-600/95 text-white text-xs font-semibold shadow-lg backdrop-blur-md">
+        <div className="safe-pick-banner pointer-events-none absolute left-1/2 -translate-x-1/2 z-20 px-4 py-2 rounded-full bg-violet-600/95 text-white text-xs font-semibold shadow-lg backdrop-blur-md whitespace-nowrap">
           👆 点击地图四环红线外任意位置，立即生成灵活停靠方案
         </div>
       )}

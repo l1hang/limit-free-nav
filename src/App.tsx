@@ -174,6 +174,10 @@ export default function App() {
   }, [preference]);
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.theme, JSON.stringify(theme));
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'dark' ? '#0f172a' : '#f8fafc');
+    }
   }, [theme]);
   useEffect(() => {
     if (memo) localStorage.setItem(STORAGE_KEYS.memo, JSON.stringify(memo));
@@ -427,8 +431,8 @@ export default function App() {
         onMapPickLocation={handleMapPickLocation}
       />
 
-      {/* 顶部悬浮：限行状态灵动胶囊 */}
-      <div className="absolute top-3 inset-x-3 z-30 flex items-center justify-center pointer-events-none">
+      {/* 顶部悬浮：限行状态灵动胶囊（自动避让 iPhone 刘海屏 / 灵动岛安全区） */}
+      <div className="safe-top-bar absolute inset-x-0 z-30 flex items-center justify-center pointer-events-none">
         <button
           onClick={() => setSettingsOpen(true)}
           className={`pointer-events-auto flex items-center gap-2 px-3.5 py-2 rounded-full border shadow-lg backdrop-blur-xl transition active:scale-95 ${
@@ -455,8 +459,8 @@ export default function App() {
         </button>
       </div>
 
-      {/* 右侧悬浮功能按钮组：日夜切换 + 自由选点 + 定位 */}
-      <div className="absolute right-3 top-18 z-20 flex flex-col gap-2">
+      {/* 右侧悬浮功能按钮组：日夜切换 + 自由选点 + 定位（适配顶部安全区） */}
+      <div className="safe-right-controls absolute z-20 flex flex-col gap-2">
         <button
           onClick={() => setTheme(dark ? 'light' : 'dark')}
           title="切换日间/夜间 HUD 模式"
@@ -512,7 +516,9 @@ export default function App() {
         ) : (
           <div
             className={`rounded-t-3xl px-4 pt-1.5 shadow-2xl border-t backdrop-blur-2xl transition-all duration-300 flex flex-col ${
-              sheetCollapsed ? 'pb-3 max-h-[84px]' : 'pb-5 max-h-[66vh]'
+              sheetCollapsed
+                ? 'safe-bottom-sheet-collapsed max-h-[120px]'
+                : 'safe-bottom-sheet max-h-[64dvh]'
             } ${
               dark
                 ? 'bg-slate-900/90 border-slate-700/80 text-slate-100'

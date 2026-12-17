@@ -80,7 +80,9 @@ export function TwoStepExecutionView({
   return (
     <div
       className={`rounded-t-3xl px-4 pt-1.5 shadow-2xl border-t backdrop-blur-2xl transition-all duration-300 ${
-        collapsed ? 'pb-3' : 'pb-6'
+        collapsed
+          ? 'safe-bottom-sheet-collapsed'
+          : 'safe-bottom-sheet max-h-[76dvh] overflow-y-auto no-scrollbar'
       } ${
         dark
           ? 'bg-slate-900/92 border-slate-700/80 text-slate-100'

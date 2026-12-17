@@ -65,9 +65,9 @@ export function VehicleSettingsModal({
   const weekdayRule = getRestrictedWeekdayText(tailDigit);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-3">
+    <div className="safe-modal-overlay fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs">
       <div
-        className={`w-full max-w-md rounded-3xl p-5 shadow-2xl border transition-all ${
+        className={`w-full max-w-md max-h-[86dvh] overflow-y-auto no-scrollbar rounded-3xl p-5 shadow-2xl border transition-all ${
           dark
             ? 'bg-slate-900/95 border-slate-700/80 text-slate-100'
             : 'bg-white/95 border-slate-200 text-slate-900'

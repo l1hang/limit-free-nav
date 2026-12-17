@@ -173,6 +173,13 @@ async function main() {
   assert(!fs.existsSync(path.join(rootDir, '.nvmrc')), '根目录不存在精确小版本 .nvmrc（防 EdgeOne 构建报错）');
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
   assert(pkg.author === '我一枪不开 (l1hang)', 'package.json 作者署名符合作品集规范');
+  const cssContent = fs.readFileSync(path.join(rootDir, 'src/index.css'), 'utf8');
+  assert(
+    cssContent.includes('safe-area-inset-top') &&
+      cssContent.includes('safe-area-inset-bottom') &&
+      cssContent.includes('100dvh'),
+    '已配置 iOS 刘海屏/灵动岛与底部小黑条安全区适配 (safe-area-inset + 100dvh)',
+  );
 
   // 4. 真实多方向高德避限算路回归测试（含对角线四环外直达 + 绕城外锚点泊车）
   console.log('\n4️⃣ 真实多方向高德避限算路回归（要求 100% 成功且 0 穿区）');
